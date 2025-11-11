@@ -1,5 +1,8 @@
-use byteorder::{LittleEndian, WriteBytesExt};
-use std::io::{Cursor, Write};
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
+#[cfg(not(feature = "std"))]
+use alloc::vec;
+
 use anyhow::Result;
 
 use crate::message::NdefMessage;
@@ -69,26 +72,27 @@ impl TlvValue {
             value: Some(value),
         })
     }
-
     fn to_bytes(&self) -> Vec<u8> {
-        let buffer = vec![self.tag as u8];
-        let mut writer = Cursor::new(buffer);
-        writer.write_u8(self.tag as u8).unwrap();
+        let mut buf = Vec::new();
+
+        // tag
+        buf.push(self.tag as u8);
+
         if let Some(value) = &self.value {
             if value.is_empty() {
-                writer.write_u8(0x00).unwrap();
+                buf.push(0x00);
             } else if value.len() < 0xff {
-                writer.write_u8(value.len() as u8).unwrap();
-                writer.write_all(value).unwrap();
+                buf.push(value.len() as u8);
+                buf.extend_from_slice(value);
             } else {
-                writer.write_u8(0xff).unwrap();
-                writer
-                    .write_u16::<LittleEndian>(value.len() as u16)
-                    .unwrap();
-                writer.write_all(value).unwrap();
+                buf.push(0xff);
+                // use big-endian for the 2-byte length
+                buf.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                buf.extend_from_slice(value);
             }
         }
-        writer.into_inner()
+
+        buf
     }
 }
 

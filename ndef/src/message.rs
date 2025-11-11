@@ -1,6 +1,10 @@
 use crate::{record::NdefRecord, *};
 use anyhow::{bail, Result};
-use std::io::Cursor;
+
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
+#[cfg(not(feature = "std"))]
+use alloc::vec;
 
 #[derive(Default, Debug)]
 pub struct NdefMessage {
@@ -53,37 +57,49 @@ impl NdefMessage {
     }
 
     pub fn decode<T: AsRef<[u8]>>(data: T) -> Result<Self> {
-        let total = data.as_ref().len() as u64;
-        let mut reader = Cursor::new(data.as_ref());
-        let mut records = vec![];
-        loop {
-            let record = NdefRecord::decode(&mut reader)?;
+        let buf = data.as_ref();
+        let total = buf.len();
+        let mut pos = 0;
+        let mut records = Vec::new();
+
+        while pos < total {
+            // create a slice reader for the remaining bytes
+            let mut slice = &buf[pos..];
+            let record = NdefRecord::decode(&mut slice)?;
+
             if record.flags() & RecordFlags::MB == RecordFlags::MB && !records.is_empty() {
-                bail!("record MB flag is set , but not first record");
+                bail!("record MB flag is set, but not first record");
             }
+
+            let record_len = slice.len(); // slice has advanced by decode
+            pos = total - record_len; // update absolute position
+
             let flags = record.flags();
             records.push(record);
-            if reader.position() >= total {
+
+            if pos >= total {
                 if flags & RecordFlags::ME != RecordFlags::ME {
-                    bail!("record ME flag is not set")
-                } 
+                    bail!("record ME flag is not set");
+                }
                 break;
             }
         }
+
         Ok(Self { records })
     }
 }
 
-
 #[cfg(test)]
 mod tests {
 
+    #[cfg(not(feature = "std"))]
+    use alloc::string::ToString;
+
     use crate::message::NdefMessage;
-    use crate::record::NdefRecord;
     use crate::payload::*;
+    use crate::record::NdefRecord;
     use crate::*;
 
-    
     #[test]
     fn test_multiple_records() {
         let record1 = NdefRecord::builder()
@@ -94,7 +110,10 @@ mod tests {
 
         let record2 = NdefRecord::builder()
             .tnf(TNF::External)
-            .payload(&ExternalPayload::from_static(b"android.com:pkg", b"com.tencent.mm"))
+            .payload(&ExternalPayload::from_static(
+                b"android.com:pkg",
+                b"com.tencent.mm",
+            ))
             .build()
             .unwrap();
 
@@ -108,7 +127,7 @@ mod tests {
 
         assert_eq!(2, message.records().len());
 
-        let record = message.records().get(0).unwrap();
+        let record = message.records().first().unwrap();
         assert_eq!(TNF::WellKnown, record.tnf());
         assert_eq!(RTD_URI.as_bytes(), record.record_type());
         let payload = UriPayload::try_from(record).unwrap();
@@ -122,7 +141,6 @@ mod tests {
         assert_eq!(b"com.tencent.mm", record.payload());
 
         assert!(UriPayload::try_from(record).is_err());
-
     }
 
     #[test]
@@ -141,8 +159,8 @@ mod tests {
 
         let message = NdefMessage::decode(hex::decode(expect).unwrap()).unwrap();
         assert_eq!(1, message.records().len());
-        let record = message.records().get(0).unwrap();
-        assert_eq!(TNF::WellKnown , record.tnf());
+        let record = message.records().first().unwrap();
+        assert_eq!(TNF::WellKnown, record.tnf());
         assert_eq!(RTD_URI.as_bytes(), record.record_type());
         let payload = UriPayload::try_from(record).unwrap();
         assert_eq!(HTTP_WWW, payload.abbreviation());
@@ -159,7 +177,7 @@ mod tests {
             .unwrap();
         let message = NdefMessage::from(record);
         let buffer = message.to_buffer().unwrap();
-        let expect = "c4022c0100005370abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab";
+        let expect = "c4020000012c5370abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab";
         assert_eq!(expect, hex::encode(buffer));
     }
 }

@@ -1,8 +1,14 @@
-use crate::{payload::*, error::NdefError};
+#[cfg(feature = "std")]
+use std::io::Read;
+
+#[cfg(not(feature = "std"))]
+use no_std_io::io::Read;
+#[cfg(not(feature = "std"))]
+use alloc::{vec, vec::Vec};
+
 use crate::*;
+use crate::{error::NdefError, payload::*};
 use anyhow::anyhow;
-use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
-use std::io::{prelude::*, Cursor};
 
 #[derive(Debug, Clone)]
 pub struct NdefRecord {
@@ -58,8 +64,7 @@ impl NdefRecord {
     }
 
     pub fn to_buffer(&self, flag: RecordFlags) -> Result<Vec<u8>> {
-        let buffer: Vec<u8> = vec![];
-        let mut output = Cursor::new(buffer);
+        let mut buffer: Vec<u8> = vec![];
         let mut rf = self.flags;
         if flag & RecordFlags::MB == RecordFlags::MB {
             rf |= RecordFlags::MB;
@@ -74,88 +79,98 @@ impl NdefRecord {
         }
 
         let flag = rf.bits() | ((self.tnf as u8) & 0x07);
+        buffer.push(flag);
 
-        output
-            .write_u8(flag)
-            .map_err(|_| anyhow!("Failed to write flags"))?;
+        buffer.push(self.record_type.len() as u8);
 
-        output
-            .write_u8(self.record_type.len() as u8)
-            .map_err(|_| anyhow!("Failed to write record type length"))?;
         if self.flags & RecordFlags::SR == RecordFlags::SR {
-            output
-                .write_u8(self.payload.len() as u8)
-                .map_err(|_| anyhow!("Failed to write ID length"))?;
+            buffer.push(self.payload.len() as u8);
         } else {
-            output
-                .write_u32::<LittleEndian>(self.payload.len() as u32)
-                .map_err(|_| anyhow!("Failed to write payload length"))?;
+            buffer.extend_from_slice(&(self.payload.len() as u32).to_be_bytes());
         }
         if let Some(id) = self.id.as_ref() {
-            output
-                .write_u8((id.len() & 0xff) as u8)
-                .map_err(|_| anyhow!("Failed to write TNF"))?;
+            buffer.push((id.len() & 0xff) as u8);
         }
-        output
-            .write_all(&self.record_type)
-            .map_err(|_| anyhow!("Failed to write record type"))?;
+        buffer.extend_from_slice(&self.record_type);
         if let Some(id) = self.id.as_ref() {
-            output
-                .write_all(id)
-                .map_err(|_| anyhow!("Failed to write ID"))?;
+            buffer.extend_from_slice(id);
         }
-        output
-            .write_all(&self.payload)
-            .map_err(|_| anyhow!("Failed to write payload"))?;
-        Ok(output.into_inner())
+        buffer.extend_from_slice(self.payload());
+        Ok(buffer)
     }
-
     pub(crate) fn decode(reader: &mut dyn Read) -> Result<Self> {
-        let flags = reader.read_u8().map_err(|e| anyhow!("read error, {}", e))?;
-        let tnf = TNF::from_repr(flags & 0x0f)
+        // read flags byte
+        let flags = {
+            let mut buf = [0u8; 1];
+            reader
+                .read_exact(&mut buf)
+                .map_err(|e| anyhow!("read error, {}", e))?;
+            buf[0]
+        };
+
+        let tnf = TNF::from_repr(flags & 0x07) // TNF uses lower 3 bits
             .ok_or_else(|| NdefError::InvalidTnf)?;
         let flags = RecordFlags::from_bits_retain(flags);
 
-        let type_len = reader
-            .read_u8()
-            .map_err(|_| NdefError::InvalidTagLength)?;
-        let payload_len = if flags & RecordFlags::SR == RecordFlags::SR {
+        // read type length
+        let type_len = {
+            let mut buf = [0u8; 1];
             reader
-                .read_u8()
-                .map_err(|_| NdefError::InvalidPayload)? as u32
-        } else {
-            reader
-                .read_u32::<LittleEndian>()
-                .map_err(|_| NdefError::InvalidPayload)?
+                .read_exact(&mut buf)
+                .map_err(|_| NdefError::InvalidTagLength)?;
+            buf[0]
         };
 
-        let id_len = if flags & RecordFlags::IL == RecordFlags::IL {
+        // read payload length
+        let payload_len = if flags & RecordFlags::SR == RecordFlags::SR {
+            let mut buf = [0u8; 1];
             reader
-                .read_u8()
-                .map_err(|_| NdefError::InvalidId)?
+                .read_exact(&mut buf)
+                .map_err(|_| NdefError::InvalidPayload)?;
+            buf[0] as u32
+        } else {
+            // 4-byte big-endian
+            let mut buf = [0u8; 4];
+            reader
+                .read_exact(&mut buf)
+                .map_err(|_| NdefError::InvalidPayload)?;
+            u32::from_be_bytes(buf)
+        };
+
+        // read id length if IL flag set
+        let id_len = if flags & RecordFlags::IL == RecordFlags::IL {
+            let mut buf = [0u8; 1];
+            reader
+                .read_exact(&mut buf)
+                .map_err(|_| NdefError::InvalidId)?;
+            buf[0]
         } else {
             0
         };
 
+        // read type
         let mut record_type = vec![0u8; type_len as usize];
         reader
             .read_exact(&mut record_type)
             .map_err(|_| NdefError::InvalidRecordType)?;
 
+        // read id
         let id = if id_len > 0 {
-            let mut id = vec![0u8; id_len as usize];
+            let mut id_buf = vec![0u8; id_len as usize];
             reader
-                .read_exact(&mut id)
+                .read_exact(&mut id_buf)
                 .map_err(|_| NdefError::InvalidId)?;
-            Some(id)
+            Some(id_buf)
         } else {
             None
         };
 
+        // read payload
         let mut payload = vec![0u8; payload_len as usize];
         reader
             .read_exact(&mut payload)
             .map_err(|_| NdefError::InvalidPayload)?;
+
         Ok(Self {
             flags,
             tnf,

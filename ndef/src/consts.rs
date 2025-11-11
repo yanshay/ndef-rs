@@ -1,6 +1,8 @@
-use std::ops::Deref;
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 
 use bitflags::bitflags;
+use core::ops::Deref;
 use strum::{FromRepr, VariantArray};
 
 macro_rules! count_args {

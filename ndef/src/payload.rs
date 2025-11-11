@@ -1,6 +1,10 @@
-use crate::*;
+#[cfg(feature = "std")]
 use std::borrow::Cow;
-use std::convert::From;
+
+#[cfg(not(feature = "std"))]
+use alloc::{vec, borrow::{Cow, ToOwned}, format, string::{String, ToString}, vec::Vec};
+
+use crate::*;
 #[cfg(feature = "mime")]
 use mime::Mime;
 use crate::{error::NdefError, record::NdefRecord};
@@ -88,7 +92,7 @@ impl TryFrom<&NdefRecord> for UriPayload {
         }
         let payload = record.payload();
         let abbrev = get_uri_abbreviation(payload[0]).unwrap_or( &NONE_ABBRE);
-        let uri = std::str::from_utf8(&payload[1..]).map_err(|_| NdefError::InvalidEncoding)?;
+        let uri = core::str::from_utf8(&payload[1..]).map_err(|_| NdefError::InvalidEncoding)?;
         Ok(UriPayload {
             abbrev: *abbrev,
             uri: Cow::Owned(uri.to_string()),
@@ -160,7 +164,7 @@ impl TryFrom<&NdefRecord> for TextPayload {
             return Err(NdefError::InvalidRecordType);
         }
         let payload = record.payload();
-        let text = std::str::from_utf8(payload).map_err(|_| NdefError::InvalidEncoding)?;
+        let text = core::str::from_utf8(payload).map_err(|_| NdefError::InvalidEncoding)?;
         Ok(TextPayload {
             text: Cow::Owned(text.to_string()),
         })
@@ -300,7 +304,7 @@ impl TryFrom<&NdefRecord> for MimePayload {
             return Err(NdefError::InvalidTnf);
         }
         let mime_type = record.record_type();
-        let mime_type = std::str::from_utf8(&mime_type).map_err(|_| NdefError::InvalidEncoding)?;
+        let mime_type = core::str::from_utf8(mime_type).map_err(|_| NdefError::InvalidEncoding)?;
         let mime_type = mime_type.parse().map_err(|_| NdefError::InvalidMime)?;
         Ok(MimePayload {
             mime_type,
